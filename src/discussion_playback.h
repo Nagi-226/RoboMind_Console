@@ -13,12 +13,12 @@ class SpeechBridge;
 class DiscussionPlayback : public QObject {
 public:
     DiscussionPlayback(DisplayBridge* display, SpeechBridge* speech, QObject* parent);
-    void enqueue(const QString& request, int turn, const QString& text, bool privatePending);
+    void enqueue(const QString& request, int turn, const QString& persona, const QString& text, bool privatePending);
     void cancel(const QString& reason, const QString& request = {});
     QJsonObject status() const;
 
 private:
-    struct Line { int turn = 0; QString text; };
+    struct Line { int turn = 0; QString persona, text; };
     void pump();
 
     DisplayBridge* display_;

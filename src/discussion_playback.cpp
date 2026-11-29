@@ -13,7 +13,7 @@ DiscussionPlayback::DiscussionPlayback(DisplayBridge* display, SpeechBridge* spe
     connect(&timer_, &QTimer::timeout, this, &DiscussionPlayback::pump);
 }
 
-void DiscussionPlayback::enqueue(const QString& request, int turn, const QString& text, bool privatePending)
+void DiscussionPlayback::enqueue(const QString& request, int turn, const QString& persona, const QString& text, bool privatePending)
 {
     if (turn == 0) {
         cancel("replaced");
@@ -29,7 +29,7 @@ void DiscussionPlayback::enqueue(const QString& request, int turn, const QString
     }
     if (!active_ || request != request_ || turn != nextTurn_ || turn > 3) return;
     ++nextTurn_;
-    queue_.enqueue({turn, text});
+    queue_.enqueue({turn, persona, text});
     timer_.start();
     pump();
 }
@@ -68,8 +68,11 @@ void DiscussionPlayback::pump()
         control_.clear();
     }
 
-    const bool dragon = line_.turn == 2;
-    const auto persona = dragon ? QStringLiteral("dragon") : QStringLiteral("whale");
+    const auto& persona = line_.persona;
+    if (persona == "claude" && !board.value("claude_supported").toBool()) {
+        cancel("board_media_unsupported");
+        return;
+    }
     const auto view = board.value("view").toObject();
     const bool matchingView = view.value("immersion").toBool() && view.value("persona").toString() == persona;
     if (!started_) {
@@ -81,7 +84,7 @@ void DiscussionPlayback::pump()
                 lastNav_ = 0;
             }
             if (now >= navDeadline_) { cancel("board_view_timeout"); return; }
-            if (now - lastNav_ >= 500 && display_->navigate(control_, dragon ? "immersion_dragon" : "immersion"))
+            if (now - lastNav_ >= 500 && display_->navigate(control_, persona == "claude" ? "immersion_claude" : persona == "dragon" ? "immersion_dragon" : "immersion"))
                 lastNav_ = now;
             result_ = "switching";
             return;

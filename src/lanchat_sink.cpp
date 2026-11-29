@@ -199,7 +199,10 @@ void LanChatSink::OnReadyRead()
         const auto message = doc.object();
         const int groupId = message.value("groupId").toInt();
         if (login_confirmed_ && cfg_.discussionGroupId > 0) {
-            if ((type == 61 && (groupId == cfg_.discussionGroupId || groupId == 0)) ||
+            // Type 61 also carries unrelated presence updates with groupId=0.
+            // Only a roster for this group or an explicit unscoped error can finish the request.
+            const bool rosterError = !message.contains("groupId") && message.value("status").toString()=="error";
+            if ((type == 61 && (groupId == cfg_.discussionGroupId || rosterError)) ||
                 ((type == 18 || type == 19) && groupId == cfg_.discussionGroupId))
                 emit discussionGroupEvent(message);
             if (type == 17 && groupId == cfg_.discussionGroupId) {

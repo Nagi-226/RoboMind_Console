@@ -4,7 +4,7 @@
 
 这是个人独立项目中的配套工具。感知决策由 PPM 承担；Console 负责通信、展示和操作。
 
-> 当前状态：2026-11-28。DS、GPT 可同时登录，分别使用鲸鱼女仆和白龙前辈的长期人设，共用一台 S3 的实时状态。私聊会切换板端角色；指定三人群可用 `/讨论`，在 S3 上依次显示并播报提问和三条回复，已通过实板验收。完整 LanChat 安装包仍为 2026.11.23.2。
+> 当前状态：2026-11-29。DS、GPT、Claude 可同时登录并共享 S3 实时状态。Claude 使用独立人设、微链 Sonnet 5.5、铜橙界面「Claude 大小姐」和琴团长风格声线。四人群的 DS → GPT → Claude 接话及板端字幕播报已通过实板验收。完整 LanChat 安装包仍为 2026.11.23.2。
 
 ## 当前功能
 
@@ -16,7 +16,7 @@
 | 投递状态 | 有界队列、TTL、重试 / 判重，以及 accepted / rendered / rejected / expired 状态 |
 | 页面控制 | 总览 / 收件箱 / PPM / VVOS / 设备，以及详情、滚动、本地已读、中英文切换 |
 | 关键词查询 | 感知 / 链路 / 设备 / 帮助；有界请求、状态校验、按原私聊 / 配置群回复、离线 / 超时 / 限流 |
-| AI 状态问答 | Anthropic / OpenAI 兼容接口；DS 与 GPT 各自私聊与上下文，通过同一条 S3 连接查询实时快照，回复原会话 |
+| AI 状态问答 | Anthropic / OpenAI 兼容接口；DS、GPT 与 Claude 各自私聊与上下文，通过同一条 S3 连接查询实时快照，回复原会话 |
 | 沉浸语音桥 | 可选 Windows 中文 / 本地 VITS 少女语音，字幕按板端字库排成两行；TCP_NODELAY 配合 S3 缓存背压发送 PCM，下一段等待当前段完成，退出 / 停止 / 新问题可取消 |
 | USB 运行日志 | 独立串口线程、UTF-8 / ANSI 分行、脱敏有界缓存与滚动历史；四种 `/日志` 命令在原会话回复 |
 | 后台桥 | 本机原子状态文件和页面请求；Windows 临时读锁写入失败可重试 |
@@ -41,9 +41,9 @@ flowchart LR
 
 配套仓库：[RoboMind-S3](https://github.com/Nagi-226/RoboMind-S3)、[LanChat-Next](https://github.com/Nagi-226/LanChat-Next)、[Virtual-Vehicle-OS](https://github.com/Nagi-226/Virtual-Vehicle-OS)、[PPM](https://github.com/Nagi-226/PPM)。
 
-两个账号的人设随 Console 发送到各自的模型请求，每轮自动生效：DS 是爱吃白饭的鲸鱼女仆，GPT 是从容自信的白龙前辈。设备事实仍以本轮快照为准。详见[配置与性格说明](docs/ai-status-chat.md#长期对话性格)。
+各账号的人设随 Console 发送到各自的模型请求，每轮自动生效：DS 是爱吃白饭的鲸鱼女仆，GPT 是从容自信的白龙前辈，Claude 是端庄温和的圣女贵族小姐。设备事实仍以本轮快照为准。详见[配置与性格说明](docs/ai-status-chat.md#长期对话性格)。
 
-可为一个三人测试群启用 [双 AI 讨论](docs/ai-status-chat.md#三人测试群)：群主发送 `/讨论 问题`，DS、GPT、DS 依次发言并收尾。连接 S3 后，板端先显示并播报问题，再按发言顺序切换鲸鱼娘和白龙娘，显示字幕并播放各自语音。
+可配置一个讨论群：群主发 `/讨论 问题`，[三人群](docs/ai-status-chat.md#三人测试群)按 DS → GPT → DS，[四人群](docs/ai-status-chat.md#claude-私聊与四人讨论)按 DS → GPT → Claude，每轮共三条回复。板端先代读问题，再按发言顺序切换角色、显示字幕和播放各自语音。
 
 ## 使用方式
 
@@ -55,7 +55,7 @@ LanChat 部署脚本会将 Console 的正式 `build/dist/` 产物复制到 `%LOC
 
 说明：[LanChat 板端面板](https://github.com/Nagi-226/LanChat-Next/blob/master/docs/board-panel.md)。
 
-角色模式从登录后的齿轮设置进入。DS 对应鲸鱼娘，GPT 对应白龙娘，双登录时发送私聊文字即可切换；也可以手动选角色。Console 的 `SpeechBridge` 管理扬声器和本机 TTS，完整回答留在 PC 原会话。详见[双账号问答说明](docs/ai-status-chat.md)及[沉浸模式说明](https://github.com/Nagi-226/LanChat-Next/blob/master/docs/whale-immersion-plan.md)。
+角色模式从登录后的齿轮设置进入。DS 对应鲸鱼娘，GPT 对应白龙娘，Claude 对应铜橙界面，多账号登录时发送私聊文字即可切换；也可以手动选角色。Console 的 `SpeechBridge` 管理扬声器和本机 TTS，完整回答留在 PC 原会话。详见[账号问答说明](docs/ai-status-chat.md)及[板端角色说明](https://github.com/Nagi-226/LanChat-Next/blob/master/docs/board-panel.md#板端角色沉浸模式)。
 
 ### 单独运行 Console
 

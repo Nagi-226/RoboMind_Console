@@ -14,7 +14,7 @@ class QNetworkReply;
 class AiStatusChat : public QObject {
     Q_OBJECT
 public:
-    enum class Persona { Whale, Dragon };
+    enum class Persona { Whale, Dragon, Claude };
     struct Config {
         Persona persona=Persona::Whale;
         bool enabled=false;
@@ -24,6 +24,7 @@ public:
         QString usageFile;
         static Config environment();
         static Config gptEnvironment();
+        static Config claudeEnvironment();
         bool valid() const;
     };
     AiStatusChat(LanChatSink* sink,StatusQuery* queries,std::function<QJsonObject()> state,QObject* parent=nullptr);

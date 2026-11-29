@@ -34,7 +34,7 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def run(server_exe, console_exe):
+def run(server_exe, console_exe, include_claude=False):
     calls = queue.Queue()
     queries = []
     overlaps = []
@@ -46,10 +46,11 @@ def run(server_exe, console_exe):
     hold_question_audio = threading.Event()
     question_audio_received = queue.Queue()
     group_question = "群讨论题：雨衣还是雨伞？"
+    end_role = "claude" if include_claude else "whale"
     group_answers = (
         "风大就穿雨衣，腾得出手。",
         "小鲸鱼，风大确实用雨衣。无风短途可以带伞。",
-        "前辈这个短途建议好。风大穿雨衣，无风短途就带伞。",
+        "两位说得很有道理。风大用雨衣，无风短途带伞即可。" if include_claude else "前辈这个短途建议好。风大穿雨衣，无风短途就带伞。",
     )
 
     class Model(http.server.BaseHTTPRequestHandler):
@@ -107,7 +108,9 @@ def run(server_exe, console_exe):
                     return False
             wait(available)
             ids = {}
-            for nick in ("Tester", "RoboMind-S3_DS", "RoboMind-S3_GPT", "Outsider"):
+            nicks = ["Tester", "RoboMind-S3_DS", "RoboMind-S3_GPT", "Outsider"]
+            if include_claude: nicks.append("RoboMind-S3_Claude")
+            for nick in nicks:
                 with socket_peer(lan_port) as peer:
                     peer.send(type=0, nickname=nick, password="isolated-test-password")
                     res = peer.wait(1)
@@ -118,6 +121,8 @@ def run(server_exe, console_exe):
         try:
             ids = register()
             ds, gpt = ids["RoboMind-S3_DS"], ids["RoboMind-S3_GPT"]
+            claude = ids.get("RoboMind-S3_Claude")
+            last_speaker = claude if include_claude else ds
             user = Peer(lan_port)
             sender = user.login("Tester")["id"]
             user.send(type=9, hostId=sender, name="Discussion fixture")
@@ -125,7 +130,7 @@ def run(server_exe, console_exe):
             user.send(type=9, hostId=sender, name="Other group")
             other_group = user.wait(10, status="ok")["groupId"]
             (folder / "robomind-discussion.ini").write_text(
-                f"[discussion]\ngroup_id={group}\nhost_id={sender}\n"
+                f"[discussion]\ngroup_id={group}\nhost_id={sender}\ninclude_claude={str(include_claude).lower()}\n"
             )
             (folder / "robomind-console.ini").write_text(
                 f"[lanchat]\nenabled=true\nhost=127.0.0.1\nport={lan_port}\nreceive_messages=true\n"
@@ -145,9 +150,9 @@ def run(server_exe, console_exe):
                 "    print(json.dumps(dict(id=request['id'], sample_rate=16000, pcm=pcm)), flush=True)\n"
             )
             voice.write_text(json.dumps({"python": sys.executable, "worker": str(worker),
-                                         "runtime": str(folder), "dragon_voice": True}))
+                                         "runtime": str(folder), "dragon_voice": True, "claude_voice": include_claude}))
             env = {k: v for k, v in os.environ.items()
-                   if not k.startswith(("ROBOMIND_AI_", "ROBOMIND_GPT_", "ROBOMIND_LANCHAT_"))}
+                   if not k.startswith(("ROBOMIND_AI_", "ROBOMIND_GPT_", "ROBOMIND_CLAUDE_", "ROBOMIND_LANCHAT_"))}
             env.update(ROBOMIND_LANCHAT_USER_ID=str(ds), ROBOMIND_LANCHAT_PASSWORD="isolated-test-password",
                        ROBOMIND_AI_ENABLED="1", ROBOMIND_AI_PROVIDER="openai",
                        ROBOMIND_AI_ENDPOINT=base + "/ds/v1", ROBOMIND_AI_MODEL="ds-fixture",
@@ -158,11 +163,17 @@ def run(server_exe, console_exe):
                        ROBOMIND_GPT_ENDPOINT=base + "/gpt/v1", ROBOMIND_GPT_MODEL="gpt-fixture",
                        ROBOMIND_GPT_KEY="gpt-fixture-key", ROBOMIND_GPT_USAGE_FILE=str(folder / "gpt.json"),
                        ROBOMIND_TTS_PROVIDER="local_vits", ROBOMIND_TTS_CONFIG=str(voice))
+            if include_claude:
+                env.update(ROBOMIND_CLAUDE_ENABLED="1", ROBOMIND_CLAUDE_USER_ID=str(claude),
+                           ROBOMIND_CLAUDE_PASSWORD="isolated-test-password", ROBOMIND_CLAUDE_PROVIDER="openai",
+                           ROBOMIND_CLAUDE_ENDPOINT=base + "/claude/v1", ROBOMIND_CLAUDE_MODEL="claude-fixture",
+                           ROBOMIND_CLAUDE_KEY="claude-fixture-key", ROBOMIND_CLAUDE_USAGE_FILE=str(folder / "claude.json"))
             console = subprocess.Popen([console_exe, "--bridge", "--port", str(board_port),
                                         "--status-file", str(summary), "--stop-file", str(stop)],
                                        cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             wait(lambda: snapshot().get("lanchat_state") == "已登录" and
-                 snapshot().get("gpt_lanchat_state") == "已登录")
+                 snapshot().get("gpt_lanchat_state") == "已登录" and
+                 (not include_claude or snapshot().get("claude_lanchat_state") == "已登录"))
             board = socket.create_connection(("127.0.0.1", board_port))
             board.settimeout(8)
             board_lock = threading.Lock()
@@ -290,7 +301,17 @@ def run(server_exe, console_exe):
                 return wait(lambda: next((v for t, v in events[start:]
                                           if t == topic and all(v.get(k) == val for k, val in fields.items())), None))
 
-            send_board("ui/capabilities", capabilities + ";immersion=1;dragon=1;pcm=16000")
+            if include_claude:
+                send(claude, "Claude 独立问题")
+                assert "claude-fixture verified" in user.wait(6, fromId=claude, toId=sender)["msg"]
+                route, key, data = calls.get_nowait()
+                assert route == "/claude/v1/chat/completions" and key == "Bearer claude-fixture-key"
+                system, prompt = data["messages"]
+                assert all(v in system["content"] for v in ("宗教贵族小姐", "端庄", "-46 dBm"))
+                assert prompt["content"] == "Claude 独立问题"
+                assert not snapshot()["display"]["claude_supported"]
+            send_board("ui/capabilities", capabilities + ";immersion=1;dragon=1;pcm=16000" +
+                       (";claude=1" if include_claude else ""))
             show("whale", "boot", enabled=0)
             wait(lambda: snapshot().get("display", {}).get("dragon_supported"))
             start = len(events)
@@ -342,37 +363,44 @@ def run(server_exe, console_exe):
                 peer.send(type=16, fromId=uid, groupId=gid, msg=text)
                 return peer.wait(17, fromId=uid, groupId=gid, msg=text)["msg_id"]
 
+            expected_roster = {sender, ds, gpt} | ({claude} if include_claude else set())
+            wait(lambda: roster() == expected_roster)
             outsider = Peer(lan_port)
             outsider_id = outsider.login("Outsider")["id"]
             outsider.send(type=13, id=outsider_id, groupId=group)
             outsider.wait(14, groupId=group, status="ok")
-            assert roster() == {sender, ds, gpt, outsider_id}
+            assert roster() == expected_roster | {outsider_id}
             group_send(outsider, outsider_id, group, "/讨论 不是群主")
             group_send(user, sender, group, "/讨论 多一个成员")
             wait(lambda: snapshot().get("discussion", {}).get("last_result") == "roster_mismatch")
             assert calls.empty()
             outsider.send(type=15, id=outsider_id, groupId=group)
             outsider.wait(19, groupId=group, status="ok")
-            assert roster() == {sender, ds, gpt}
+            assert roster() == expected_roster
             start_events, start_queries = len(events), len(queries)
             start_board_messages = snapshot()["display"]["deliveries"]
             group_send(user, sender, other_group, "/讨论 不在指定群")
             group_send(user, sender, group, "普通群消息")
             hold_question_audio.set()
             request = group_send(user, sender, group, f"/讨论 {group_question}")
+            # A nearby presence update also uses message type 61, but has groupId 0.
+            outsider.close()
+            outsider = None
             assert hold_group.wait(4)
             question_id, question_segment, question_bytes = question_audio_received.get(timeout=6)
             assert event(start_events, "ui/audio_start", id=question_id)["text"].replace("\n", "") == "群主提问：" + group_question
             group_send(user, sender, group, "/讨论 并发触发应被忽略")
             release_group.set()
-            for turn, (speaker, answer) in enumerate(zip((ds, gpt, ds), group_answers), 1):
+            for turn, (speaker, answer) in enumerate(zip((ds, gpt, last_speaker), group_answers), 1):
                 received = user.wait(17, fromId=speaker, groupId=group)
                 assert received["msg"] == f"[讨论 {turn}/3 · #{request}]\n{answer}", received
 
             wait(lambda: snapshot().get("discussion", {}).get("last_result") == "completed")
             transcript = []
             for role, model_name, answer, address in zip(
-                ("DS", "GPT", "DS"), ("ds", "gpt", "ds"), group_answers, ("白龙前辈", "小鲸鱼", "前辈")
+                ("DS", "GPT", "Claude" if include_claude else "DS"),
+                ("ds", "gpt", "claude" if include_claude else "ds"), group_answers,
+                ("白龙前辈", "小鲸鱼", "各自的一点看法" if include_claude else "前辈")
             ):
                 route, key, body = calls.get_nowait()
                 assert route == f"/{model_name}/v1/chat/completions" and key == f"Bearer {model_name}-fixture-key"
@@ -393,18 +421,19 @@ def run(server_exe, console_exe):
             assert event_index(events, start_events, "ui/audio_start", group_answers[1]) is None
             show("dragon", dragon)
             gpt_audio = wait(lambda: event_index(events, start_events, "ui/audio_start", group_answers[1]))
-            whale = event(gpt_audio + 1, "ui/navigation", action="immersion")["id"]
-            show("whale", whale)
+            end_view = event(gpt_audio + 1, "ui/navigation", action="immersion_claude" if include_claude else "immersion")["id"]
+            show(end_role, end_view)
             wait(lambda: event_index(events, gpt_audio + 1, "ui/audio_start", group_answers[2]))
             playback = wait(lambda: (value if (value := snapshot().get("discussion_playback", {})).get("state") == "completed" else None))
             assert playback["request_id"] == request
             assert [(r["turn"], r["persona"], r["segments"], r["rendered_segments"]) for r in playback["receipts"]] == [
-                (0, "whale", 1, 1), (1, "whale", 1, 1), (2, "dragon", 1, 1), (3, "whale", 1, 1),
+                (0, "whale", 1, 1), (1, "whale", 1, 1), (2, "dragon", 1, 1), (3, end_role, 1, 1),
             ]
-            assert trace.read_text().splitlines() == ["dragon", "whale", "whale", "dragon", "whale"]
+            assert trace.read_text().splitlines() == ["dragon", "whale", "whale", "dragon", end_role]
             assert len(queries) == start_queries
             assert snapshot()["display"]["deliveries"] == start_board_messages
-            assert json.loads((folder / "ds.json").read_text())["calls"] == 4
+            assert json.loads((folder / "ds.json").read_text())["calls"] == (3 if include_claude else 4)
+            if include_claude: assert json.loads((folder / "claude.json").read_text())["calls"] == 2
             assert json.loads((folder / "gpt.json").read_text())["calls"] == 4
             print("PASS: exact roster, host only, three model turns; question and replies play serially with verified role and subtitle receipts")
 
@@ -453,5 +482,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--server", required=True)
     parser.add_argument("--console", default=ROOT / "build/dist/RoboMindConsole.exe")
+    parser.add_argument("--claude", action="store_true")
     args = parser.parse_args()
-    run(str(pathlib.Path(args.server).resolve()), str(pathlib.Path(args.console).resolve()))
+    run(str(pathlib.Path(args.server).resolve()), str(pathlib.Path(args.console).resolve()), include_claude=args.claude)

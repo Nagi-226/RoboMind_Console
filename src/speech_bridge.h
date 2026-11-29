@@ -26,15 +26,15 @@ private:
     void receive(const QJsonObject& packet);
     void state(const QString& mode,const QString& text={});
     void fail(const QString& reason);
-    bool useLocal(bool dragon) const;
+    bool useLocal(const QString& persona) const;
     DisplayBridge* display_;
     QString id_,lastError_,stage_="idle";
     QStringList sentences_;
     QPointer<QProcess> process_;
     QPointer<QProcess> local_;
-    QString provider_,python_,worker_,runtime_,localRequest_;
+    QString provider_,python_,worker_,runtime_,localRequest_,persona_;
     QByteArray localBuffer_;
-    bool localConfigured_=false,dragonConfigured_=false,dragonSession_=false;
+    bool localConfigured_=false,dragonConfigured_=false,claudeConfigured_=false;
     int synthesisMs_=0;
     QTemporaryDir scratch_;
     QTimer timer_;

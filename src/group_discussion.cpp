@@ -18,12 +18,13 @@ GroupDiscussion::Config GroupDiscussion::Config::load()
     if (!QFileInfo::exists(path)) path = QCoreApplication::applicationDirPath() + "/" + name;
     if (!QFileInfo::exists(path)) return {};
     const QSettings ini(path, QSettings::IniFormat);
-    return {ini.value("discussion/group_id").toInt(), ini.value("discussion/host_id").toInt()};
+    return {ini.value("discussion/group_id").toInt(), ini.value("discussion/host_id").toInt(),
+            ini.value("discussion/include_claude",false).toBool()};
 }
 
 GroupDiscussion::GroupDiscussion(Config config, LanChatSink* ds, LanChatSink* gpt,
-                                 AiStatusChat* whale, AiStatusChat* dragon, QObject* parent)
-    : QObject(parent), config_(config), ds_(ds), gpt_(gpt), whale_(whale), dragon_(dragon)
+                                 AiStatusChat* whale, AiStatusChat* dragon, LanChatSink* claudeSink, AiStatusChat* claude, QObject* parent)
+    : QObject(parent), config_(config), ds_(ds), gpt_(gpt), claudeSink_(claudeSink), whale_(whale), dragon_(dragon), claude_(claude)
 {
     deadline_.setSingleShot(true);
     connect(&deadline_, &QTimer::timeout, this, [this] {
@@ -41,20 +42,33 @@ GroupDiscussion::GroupDiscussion(Config config, LanChatSink* ds, LanChatSink* gp
     connect(gpt_, &LanChatSink::stateChanged, this, [this] {
         if (!gpt_->online() && !requestId_.isEmpty()) finish("account_offline");
     });
+    if (config_.includeClaude && claudeSink_) {
+        connect(claudeSink_, &LanChatSink::stateChanged, this, [this] {
+            if (!claudeSink_->online() && !requestId_.isEmpty()) finish("account_offline");
+        });
+    }
+}
+
+LanChatSink* GroupDiscussion::speakerAt(int turn) const
+{
+    if (turn == 1) return gpt_;
+    if (turn == 2 && config_.includeClaude) return claudeSink_;
+    return ds_;
 }
 
 void GroupDiscussion::receive(const QJsonObject& message)
 {
     const auto sender = message.value("fromId").toInt();
     const auto text = message.value("msg").toString();
-    if (sender == ds_->userId() || sender == gpt_->userId()) {
+    if (sender == ds_->userId() || sender == gpt_->userId() || (claudeSink_ && sender == claudeSink_->userId())) {
         if (pendingText_.isEmpty() || text != pendingText_ ||
-            sender != (transcript_.size() == 1 ? gpt_->userId() : ds_->userId())) return;
+            sender != speakerAt(static_cast<int>(transcript_.size()))->userId()) return;
         // Advance only after the server has saved and broadcast the previous turn.
         deadline_.stop();
-        transcript_.append(QJsonObject{{"speaker", sender == ds_->userId() ? "DS" : "GPT"},
+        transcript_.append(QJsonObject{{"speaker", sender == ds_->userId() ? "DS" : sender == gpt_->userId() ? "GPT" : "Claude"},
                                        {"text", pendingAnswer_}});
-        emit boardLine(requestId_, static_cast<int>(transcript_.size()), pendingAnswer_);
+        emit boardLine(requestId_, static_cast<int>(transcript_.size()),
+                       sender == ds_->userId() ? "whale" : sender == gpt_->userId() ? "dragon" : "claude", pendingAnswer_);
         pendingText_.clear();
         pendingAnswer_.clear();
         if (transcript_.size() == 3) finish("completed");
@@ -62,7 +76,7 @@ void GroupDiscussion::receive(const QJsonObject& message)
         return;
     }
     if (sender != config_.hostId || !requestId_.isEmpty() || awaitingMembers_ ||
-        !ds_->online() || !gpt_->online()) return;
+        !ds_->online() || !gpt_->online() || (config_.includeClaude && (!claudeSink_ || !claudeSink_->online()))) return;
     static const QRegularExpression trigger(QStringLiteral("^/讨论\\s+"));
     const auto trimmed = text.trimmed();
     const auto match = trigger.match(trimmed);
@@ -92,13 +106,18 @@ void GroupDiscussion::groupEvent(const QJsonObject& event)
     const auto members = event.value("users").toArray();
     QSet<int> ids;
     for (const auto& member : members) ids.insert(member.toObject().value("id").toInt());
+    QSet<int> expected{config_.hostId, ds_->userId(), gpt_->userId()};
+    if (config_.includeClaude && claudeSink_) expected.insert(claudeSink_->userId());
+    rosterCheck_ = {{"group_matches",event.value("groupId").toInt()==config_.groupId},
+        {"host_matches",event.value("hostId").toInt()==config_.hostId},
+        {"members",members.size()},{"expected",expected.size()},{"ids_match",ids==expected},
+        {"code",event.value("code").toInt()}};
     if (event.value("groupId").toInt() != config_.groupId ||
-        event.value("hostId").toInt() != config_.hostId || members.size() != 3 ||
-        ids != QSet<int>{config_.hostId, ds_->userId(), gpt_->userId()}) {
+        event.value("hostId").toInt() != config_.hostId || members.size() != expected.size() || ids != expected) {
         finish("roster_mismatch");
         return;
     }
-    emit boardLine(requestId_, 0, QStringLiteral("群主提问：") + question_);
+    emit boardLine(requestId_, 0, "whale", QStringLiteral("群主提问：") + question_);
     nextTurn();
 }
 
@@ -107,8 +126,8 @@ void GroupDiscussion::nextTurn()
     const int turn = static_cast<int>(transcript_.size());
     const auto id = requestId_;
     if (id.isEmpty()) return;
-    auto* model = turn == 1 ? dragon_ : whale_;
-    auto* speaker = turn == 1 ? gpt_ : ds_;
+    auto* speaker = speakerAt(turn);
+    auto* model = turn == 1 ? dragon_ : turn == 2 && config_.includeClaude ? claude_ : whale_;
     if (const int wait = model->modelWaitMs(); wait > 0) {
         QTimer::singleShot(wait, Qt::PreciseTimer, this, [this, id] {
             if (id == requestId_) nextTurn();
@@ -144,5 +163,5 @@ void GroupDiscussion::finish(const QString& result)
 
 QJsonObject GroupDiscussion::status() const
 {
-    return {{"group_id", config_.groupId}, {"active", !requestId_.isEmpty()}, {"last_result", result_}};
+    return {{"group_id", config_.groupId}, {"active", !requestId_.isEmpty()}, {"last_result", result_}, {"roster_check", rosterCheck_}};
 }

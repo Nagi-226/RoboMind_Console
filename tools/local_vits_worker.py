@@ -41,12 +41,13 @@ def main():
         speaker = settings['speaker_id']
         assert config['speakers'][speaker] == settings['speaker_name']
         # Only offer the alternate voice for the pinned multilingual checkpoint.
-        dragon_speaker = 124
+        dragon_speaker, claude_speaker = 124, 88
         dragon_available = (
             settings['model'] == 'models/G_953000.pth'
             and len(config['speakers']) > dragon_speaker
             and config['speakers'][dragon_speaker] == '优菈'
         )
+        claude_available = (settings['model'] == 'models/G_953000.pth' and len(config['speakers']) > claude_speaker and config['speakers'][claude_speaker] == '琴')
         model = SynthesizerTrn(len(config['symbols']), config['data']['filter_length'] // 2 + 1,
                               config['train']['segment_size'] // config['data']['hop_length'],
                               n_speakers=config['data']['n_speakers'], **config['model'])
@@ -56,7 +57,7 @@ def main():
     symbols = {symbol: i for i, symbol in enumerate(config['symbols'])}
     rate = config['data']['sampling_rate']
     divisor = math.gcd(rate, 16000)
-    print(json.dumps({'event': 'ready', 'dragon_voice': dragon_available}), flush=True)
+    print(json.dumps({'event': 'ready', 'dragon_voice': dragon_available, 'claude_voice': claude_available}), flush=True)
     for line in iter(lambda: sys.stdin.readline(4097), ''):
         identifier = ''
         try:
@@ -65,9 +66,9 @@ def main():
             request = json.loads(line)
             identifier, text = request['id'], request['text']
             voice = request.get('voice', 'whale')
-            if voice not in ('whale', 'dragon') or (voice == 'dragon' and not dragon_available):
+            if voice not in ('whale', 'dragon', 'claude') or (voice == 'dragon' and not dragon_available) or (voice == 'claude' and not claude_available):
                 raise ValueError('invalid_voice')
-            selected_speaker = dragon_speaker if voice == 'dragon' else speaker
+            selected_speaker = claude_speaker if voice == 'claude' else dragon_speaker if voice == 'dragon' else speaker
             if not isinstance(identifier, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', identifier):
                 raise ValueError('invalid_request')
             if not isinstance(text, str) or not text.strip() or len(text.encode('utf-8')) > 384:

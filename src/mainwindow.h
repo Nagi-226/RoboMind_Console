@@ -61,11 +61,13 @@ private:
     FrameStream   stream_;
     LanChatSink*  sink_{nullptr};
     LanChatSink*  gptSink_{nullptr};
+    LanChatSink*  claudeSink_{nullptr};
     DisplayBridge* display_{nullptr};
     StatusQuery* queries_{nullptr};
     BoardLogs* logs_{nullptr};
     AiStatusChat* ai_{nullptr};
     AiStatusChat* gptAi_{nullptr};
+    AiStatusChat* claudeAi_{nullptr};
     GroupDiscussion* discussion_{nullptr};
     DiscussionPlayback* discussionPlayback_{nullptr};
     SpeechBridge* speech_{nullptr};

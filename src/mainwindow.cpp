@@ -118,7 +118,12 @@ MainWindow::MainWindow(quint16 port, QWidget* parent, const QString& logDirector
     const auto gptPassword = qEnvironmentVariable("ROBOMIND_GPT_PASSWORD");
     const auto gptConfig = AiStatusChat::Config::gptEnvironment();
     const bool hasGpt = gptId > 0 && gptId != dsId && !gptPassword.isEmpty() && gptConfig.enabled && gptConfig.valid();
-    if (hasGpt && lanConfig.receiveMessages && discussionConfig.groupId > 0 &&
+    const int claudeId = qEnvironmentVariableIntValue("ROBOMIND_CLAUDE_USER_ID");
+    const auto claudePassword = qEnvironmentVariable("ROBOMIND_CLAUDE_PASSWORD");
+    const auto claudeConfig = AiStatusChat::Config::claudeEnvironment();
+    const bool hasClaude = claudeId > 0 && claudeId != dsId && claudeId != gptId &&
+        !claudePassword.isEmpty() && claudeConfig.enabled && claudeConfig.valid();
+    if (hasGpt && (!discussionConfig.includeClaude || (hasClaude && discussionConfig.hostId != claudeId)) && lanConfig.receiveMessages && discussionConfig.groupId > 0 &&
         discussionConfig.groupId != lanConfig.groupId && discussionConfig.hostId > 0 &&
         discussionConfig.hostId != dsId && discussionConfig.hostId != gptId)
         lanConfig.discussionGroupId = discussionConfig.groupId;
@@ -145,11 +150,25 @@ MainWindow::MainWindow(quint16 port, QWidget* parent, const QString& logDirector
             return state;
         },this);
     }
+    if (hasClaude) {
+        auto privateChat = lanConfig;
+        privateChat.target = 0;
+        privateChat.groupId = 0;
+        privateChat.discussionGroupId = discussionConfig.includeClaude ? lanConfig.discussionGroupId : 0;
+        privateChat.receiveMessages = true;
+        privateChat.logFile = "lanchat-claude-sink.log";
+        claudeSink_ = new LanChatSink(privateChat,claudeId,claudePassword,this);
+        claudeAi_ = new AiStatusChat(claudeConfig,claudeSink_,queries_,[this]{
+            auto state=bridgeStatus();
+            state["lanchat_state"]=claudeSink_->stateText();
+            return state;
+        },this);
+    }
     if (lanConfig.discussionGroupId > 0) {
-        discussion_ = new GroupDiscussion(discussionConfig,sink_,gptSink_,ai_,gptAi_,this);
+        discussion_ = new GroupDiscussion(discussionConfig,sink_,gptSink_,ai_,gptAi_,claudeSink_,claudeAi_,this);
         discussionPlayback_ = new DiscussionPlayback(display_,speech_,this);
-        connect(discussion_,&GroupDiscussion::boardLine,this,[this](const QString& request,int turn,const QString& text){
-            discussionPlayback_->enqueue(request,turn,text,!chatPresentation_.control.isEmpty());
+        connect(discussion_,&GroupDiscussion::boardLine,this,[this](const QString& request,int turn,const QString& persona,const QString& text){
+            discussionPlayback_->enqueue(request,turn,persona,text,!chatPresentation_.control.isEmpty());
         });
         connect(discussion_,&GroupDiscussion::boardCancelled,this,[this](const QString& request){
             discussionPlayback_->cancel("discussion_stopped",request);
@@ -158,15 +177,16 @@ MainWindow::MainWindow(quint16 port, QWidget* parent, const QString& logDirector
     const auto updateChat = [this] {
         auto label = QString("LanChat: %1").arg(sink_->stateText());
         if(gptSink_)label += QString(" · GPT: %1").arg(gptSink_->stateText());
+        if(claudeSink_)label += QString(" · Claude: %1").arg(claudeSink_->stateText());
         sink_label_->setText(label);
-        display_->setLanChatConnected(sink_->online() || (gptSink_ && gptSink_->online()));
+        display_->setLanChatConnected(sink_->online() || (gptSink_ && gptSink_->online()) || (claudeSink_ && claudeSink_->online()));
     };
     const auto wireChat = [this,updateChat](LanChatSink* account,AiStatusChat* chat,const QString& persona) {
         connect(account,&LanChatSink::stateChanged,this,updateChat);
         connect(account,&LanChatSink::messageReceived,this,[this,account,chat,persona](const QJsonObject& message){
             const int sender=message.value("fromId").toInt();
-            if(sender==sink_->userId()||(gptSink_&&sender==gptSink_->userId()))return;
-            if(gptSink_&&sender>0&&message.value("type").toInt()==6&&!message.value("msg").toString().trimmed().isEmpty()){
+            if(sender==sink_->userId()||(gptSink_&&sender==gptSink_->userId())||(claudeSink_&&sender==claudeSink_->userId()))return;
+            if((gptSink_||claudeSink_)&&sender>0&&message.value("type").toInt()==6&&!message.value("msg").toString().trimmed().isEmpty()){
                 const auto id=message.value("msg_id").toVariant().toString();
                 const auto key=QString::number(account->userId())+":"+id;
                 if(!id.isEmpty()&&!recentPrivateMessages_.contains(key)){
@@ -189,7 +209,7 @@ MainWindow::MainWindow(quint16 port, QWidget* parent, const QString& logDirector
                 }
                 return;
             }
-            if(!gptSink_||ShowsPersona(display_->status().value("view").toObject(),persona))speech_->begin(id);
+            if((!gptSink_&&!claudeSink_)||ShowsPersona(display_->status().value("view").toObject(),persona))speech_->begin(id);
         });
         connect(chat,&AiStatusChat::answerReady,this,[this](const QString& id,const QString& answer,bool success){
             if(id==chatPresentation_.question){
@@ -201,6 +221,7 @@ MainWindow::MainWindow(quint16 port, QWidget* parent, const QString& logDirector
     };
     wireChat(sink_,ai_,"whale");
     if(gptSink_)wireChat(gptSink_,gptAi_,"dragon");
+    if(claudeSink_)wireChat(claudeSink_,claudeAi_,"claude");
     updateChat();
 }
 
@@ -210,6 +231,7 @@ MainWindow::~MainWindow()
     clearChatPresentation();
     disconnect(sink_,nullptr,this,nullptr);
     if(gptSink_)disconnect(gptSink_,nullptr,this,nullptr);
+    if(claudeSink_)disconnect(claudeSink_,nullptr,this,nullptr);
     if(client_){
         disconnect(client_,nullptr,this,nullptr);
         display_->attach(nullptr);
@@ -426,7 +448,7 @@ void MainWindow::updateChatPresentation()
     if(chatPresentation_.control.isEmpty())return;
     const auto timestamp=QDateTime::currentMSecsSinceEpoch();
     const auto status=display_->status();
-    const bool dragon=chatPresentation_.persona=="dragon";
+    const bool dragon=chatPresentation_.persona=="dragon",claude=chatPresentation_.persona=="claude";
     const auto view=status.value("view").toObject();
     if(timestamp>=chatPresentation_.expires){
         clearChatPresentation();
@@ -443,12 +465,12 @@ void MainWindow::updateChatPresentation()
     }
     if(!status.value("terminal_ready").toBool())return;
     if(!status.value("immersion_supported").toBool()||!status.value("navigation").toBool()||
-       (dragon&&!status.value("dragon_supported").toBool())){
+       (dragon&&!status.value("dragon_supported").toBool())||(claude&&!status.value("claude_supported").toBool())){
         clearChatPresentation();
         return;
     }
     if(timestamp-chatPresentation_.lastSent>=500&&
-       display_->navigate(chatPresentation_.control,dragon?"immersion_dragon":"immersion"))
+       display_->navigate(chatPresentation_.control,claude?"immersion_claude":dragon?"immersion_dragon":"immersion"))
         chatPresentation_.lastSent=timestamp;
 }
 
@@ -462,7 +484,8 @@ bool MainWindow::navigateBoard(const QString& id,const QString& action){
     const auto view=display_->status().value("view").toObject();
     const bool samePersona=view.value("immersion").toBool()&&
         ((action=="immersion"&&view.value("persona").toString("whale")=="whale")||
-         (action=="immersion_dragon"&&view.value("persona").toString()=="dragon"));
+         (action=="immersion_dragon"&&view.value("persona").toString()=="dragon")||
+         (action=="immersion_claude"&&view.value("persona").toString()=="claude"));
     if(action=="stop_speech"||action=="terminal"||action=="audio_test")speech_->cancel();
     const bool accepted=display_->navigate(id,action);
     if(discussionPlayback_&&((accepted&&!action.startsWith("volume_"))||action=="stop_speech"))
@@ -489,6 +512,9 @@ QJsonObject MainWindow::bridgeStatus() const
             {"gpt_lanchat_state",gptSink_?gptSink_->stateText():QString()},
             {"gpt_account_id",gptSink_?gptSink_->userId():0},
             {"gpt_ai",gptAi_?gptAi_->status():QJsonObject{}},
+            {"claude_lanchat_state",claudeSink_?claudeSink_->stateText():QString()},
+            {"claude_account_id",claudeSink_?claudeSink_->userId():0},
+            {"claude_ai",claudeAi_?claudeAi_->status():QJsonObject{}},
             {"discussion",discussion_?discussion_->status():QJsonObject{}},
             {"discussion_playback",discussionPlayback_?discussionPlayback_->status():QJsonObject{}},
             {"display", display_->status()},
