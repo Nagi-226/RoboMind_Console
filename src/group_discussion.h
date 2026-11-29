@@ -16,6 +16,7 @@ public:
         int groupId{0};
         int hostId{0};
         bool includeClaude{false};
+        bool nagiHost{false};
         static Config load();
     };
 

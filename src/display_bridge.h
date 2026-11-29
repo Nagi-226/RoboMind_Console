@@ -39,7 +39,8 @@ private:
     bool navigation_=false;
     bool queries_=false;
     bool immersion_=false;
-    bool dragon_=false,claude_=false;
+    bool dragon_=false,claude_=false,nagi_=false;
     bool pcm_=false;
+    bool audioQueue_=false;
     QJsonObject view_;
 };

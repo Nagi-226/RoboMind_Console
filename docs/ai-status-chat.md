@@ -119,4 +119,21 @@ Qt 客户端验证包括密钥加密恢复、桥 INI 不含凭据、问答导航
 
 ```powershell
 py -3.12 tools/test_dual_ai_chat.py --server '<LanChat 服务端 exe>' --claude
+py -3.12 tools/test_dual_ai_chat.py --server '<LanChat 服务端 exe>' --claude --audio-queue
 ```
+
+### Nagi_226 提问与翻页
+
+在现用群配置的 `[discussion]` 加 `host_persona=nagi` 并重启 Console。Console 等待板端 Nagi 画面回执，再用奥托主教风格读出原问题，不读触发命令。接下来的三条回复走各自原有的画面和声线。配置了 Nagi 时，如果板端缺少照片主题或没有可用的奥托声线，将在播报回执中记录跳过提问，三条回复继续播报。未设置 `host_persona` 的旧配置仍保留群主代读行为。
+
+奥托语音在现有本地语音 Python 环境中安装 `sherpa-onnx==2.0.3`。在语音运行目录的 `otto/` 中解压 [ZipVoice 中文/英文 INT8 模型](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/sherpa-onnx-zipvoice-distill-int8-zh-en-emilia.tar.bz2)（保留含模型和 `espeak-ng-data/` 的原目录），放置 [24 kHz Vocos](https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos_24khz.onnx)，并准备单声道 16 位 `reference.wav` 和与其逐字对应的 UTF-8 `reference.txt`。本机参考来自 [《崩坏3》奥托剧情语音数据](https://github.com/likeUMR/Honkai-3rd-Voice-Dataset/tree/7bf59b23a6fe73e8dc74c890d06f6bcca47ceeb1/奥托)中的 `AUDIO_3_0_3_4_1304.ogg`。参考音频和模型不随程序分发。更新语音 worker 后，应先通过 `ready.otto_voice` 和一次实际合成验证，再在 `voice-backend.json` 声明 `"otto_voice": true`；使用「自动」或「本地 VITS」语音设置。
+
+上一版只在 Console 预合成一页，等待当前页 PCM 播完再发下一页。真实四人群 #97 的 12 页字幕和语音全部完成，8 次页间停顿估计约 0.70–0.84 秒。Claude 实际回复用「小鲸鱼」称呼 DS、用「白龙前辈」称呼 GPT。
+
+新版固件声明 `audio_queue=1` 后，Console 在当前页数据发齐、板端还有足够空间时，通过 `ui/audio_queue` 提前发送下一页的字幕和最多 24 KiB PCM。板端报告 `handoff=1` 表示旧页的数据已进入扬声器的 DMA 队列，随后继续同一条音频流；最后一页仍要确认排空才记为播完。下一页的缓冲没赶上时，继续用逐页流程；旧固件不接收新消息，兼容原行为。正常标点停顿保留。
+
+### 动作备注只显示
+
+三位 AI 的动作或表情用圆括号标注，例如「（甩甩尾巴）」。LanChat 原文和板端字幕保留备注；Console 在排版前识别成对的中文或半角圆括号，包括嵌套和跨页的备注，只把括号外的对白送给语音合成。短备注尽量留在对白同页；仅有备注的一页短暂静音显示，不调用语音合成。Nagi_226 的原问题按原文朗读。
+
+四人群 #101 用同一道断网提示问题复测：Nagi → DS → GPT → Claude 共 13 页字幕与播报，9 次页间衔接均使用连续播放。Claude 回复以「（轻轻整理衣襟）」开头，正文与字幕保留该备注，播报回执确认该处从合成文本中过滤。用户确认验收通过。

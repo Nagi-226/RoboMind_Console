@@ -19,7 +19,8 @@ GroupDiscussion::Config GroupDiscussion::Config::load()
     if (!QFileInfo::exists(path)) return {};
     const QSettings ini(path, QSettings::IniFormat);
     return {ini.value("discussion/group_id").toInt(), ini.value("discussion/host_id").toInt(),
-            ini.value("discussion/include_claude",false).toBool()};
+            ini.value("discussion/include_claude",false).toBool(),
+            ini.value("discussion/host_persona").toString()=="nagi"};
 }
 
 GroupDiscussion::GroupDiscussion(Config config, LanChatSink* ds, LanChatSink* gpt,
@@ -117,7 +118,8 @@ void GroupDiscussion::groupEvent(const QJsonObject& event)
         finish("roster_mismatch");
         return;
     }
-    emit boardLine(requestId_, 0, "whale", QStringLiteral("群主提问：") + question_);
+    emit boardLine(requestId_, 0, config_.nagiHost?"nagi":"whale",
+                   config_.nagiHost?question_:QStringLiteral("群主提问：") + question_);
     nextTurn();
 }
 

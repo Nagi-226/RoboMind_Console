@@ -13,6 +13,43 @@ import pathlib
 import re
 import sys
 import time
+import wave
+
+
+class OttoVoice:
+    """Optional local ZipVoice backend, with a private Chinese in-game reference."""
+
+    def __init__(self, folder, np, resample_poly):
+        import sherpa_onnx
+        self.np, self.resample_poly = np, resample_poly
+        model = folder / 'sherpa-onnx-zipvoice-distill-int8-zh-en-emilia'
+        engine = sherpa_onnx.OfflineTtsConfig(model=sherpa_onnx.OfflineTtsModelConfig(
+            zipvoice=sherpa_onnx.OfflineTtsZipvoiceModelConfig(
+                tokens=str(model / 'tokens.txt'), encoder=str(model / 'encoder.int8.onnx'),
+                decoder=str(model / 'decoder.int8.onnx'),
+                lexicon=str(model / 'lexicon.txt'), data_dir=str(model / 'espeak-ng-data'),
+                vocoder=str(folder / 'vocos_24khz.onnx')),
+            num_threads=4, provider='cpu'))
+        self.reference = sherpa_onnx.GenerationConfig()
+        self.reference.reference_text = (folder / 'reference.txt').read_text(encoding='utf-8-sig').strip()
+        self.reference.num_steps = 4
+        self.reference.extra = {'min_char_in_sentence': '30'}
+        with wave.open(str(folder / 'reference.wav'), 'rb') as sample:
+            rate, frames = sample.getframerate(), sample.getnframes()
+            if (sample.getnchannels(), sample.getsampwidth()) != (1, 2) or not rate <= frames <= 15 * rate:
+                raise ValueError('invalid Otto reference format')
+            self.reference.reference_sample_rate = rate
+            self.reference.reference_audio = (
+                np.frombuffer(sample.readframes(frames), dtype='<i2').astype(np.float32) / 32768.)
+        if not self.reference.reference_text or not engine.validate():
+            raise ValueError('invalid Otto voice configuration')
+        self.tts = sherpa_onnx.OfflineTts(engine)
+
+    def synthesize(self, text):
+        audio = self.tts.generate(text, self.reference)
+        divisor = math.gcd(audio.sample_rate, 16000)
+        return self.resample_poly(self.np.asarray(audio.samples, dtype=self.np.float32),
+                                  16000 // divisor, audio.sample_rate // divisor)
 
 
 def main():
@@ -57,7 +94,15 @@ def main():
     symbols = {symbol: i for i, symbol in enumerate(config['symbols'])}
     rate = config['data']['sampling_rate']
     divisor = math.gcd(rate, 16000)
-    print(json.dumps({'event': 'ready', 'dragon_voice': dragon_available, 'claude_voice': claude_available}), flush=True)
+    otto = None
+    if (runtime / 'otto/reference.txt').is_file():
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                otto = OttoVoice(runtime / 'otto', np, resample_poly)
+        except Exception:
+            print('Optional Otto voice unavailable', file=sys.stderr)
+    print(json.dumps({'event': 'ready', 'dragon_voice': dragon_available, 'claude_voice': claude_available,
+                      'otto_voice': otto is not None}), flush=True)
     for line in iter(lambda: sys.stdin.readline(4097), ''):
         identifier = ''
         try:
@@ -66,7 +111,7 @@ def main():
             request = json.loads(line)
             identifier, text = request['id'], request['text']
             voice = request.get('voice', 'whale')
-            if voice not in ('whale', 'dragon', 'claude') or (voice == 'dragon' and not dragon_available) or (voice == 'claude' and not claude_available):
+            if voice not in ('whale', 'dragon', 'claude', 'nagi') or (voice == 'dragon' and not dragon_available) or (voice == 'claude' and not claude_available) or (voice == 'nagi' and otto is None):
                 raise ValueError('invalid_voice')
             selected_speaker = claude_speaker if voice == 'claude' else dragon_speaker if voice == 'dragon' else speaker
             if not isinstance(identifier, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', identifier):
@@ -75,24 +120,26 @@ def main():
                 raise ValueError('invalid_text')
             stamp = time.monotonic()
             with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
-                # Exact Chinese branch of the model's zh_ja_mixture_cleaners.
-                cleaned = mandarin.chinese_to_romaji(text) + ' '
-                cleaned = cleaned.rstrip()
-                cleaned = re.sub(r'([^\.,!\?\-…~])$', r'\1.', cleaned)
-                sequence = [symbols[c] for c in cleaned if c in symbols]
-                if not sequence or len(sequence) > 1536:
-                    raise ValueError('invalid_text')
-                if config['data']['add_blank']:
-                    padded = [0] * (len(sequence) * 2 + 1)
-                    padded[1::2] = sequence
-                    sequence = padded
-                torch.manual_seed(1234)
-                samples = model.infer(torch.LongTensor(sequence)[None, :], torch.LongTensor([len(sequence)]),
-                                      sid=torch.LongTensor([selected_speaker]), noise_scale=.667,
-                                      noise_scale_w=.8, length_scale=1.0)[0][0, 0].numpy()
-                if not np.isfinite(samples).all() or len(samples) > rate * 40:
+                if voice == 'nagi':
+                    samples = otto.synthesize(text)
+                else:
+                    # Exact Chinese branch of the model's zh_ja_mixture_cleaners.
+                    cleaned = mandarin.chinese_to_romaji(text).rstrip()
+                    cleaned = re.sub(r'([^\.,!\?\-…~])$', r'\1.', cleaned)
+                    sequence = [symbols[c] for c in cleaned if c in symbols]
+                    if not sequence or len(sequence) > 1536:
+                        raise ValueError('invalid_text')
+                    if config['data']['add_blank']:
+                        padded = [0] * (len(sequence) * 2 + 1)
+                        padded[1::2] = sequence
+                        sequence = padded
+                    torch.manual_seed(1234)
+                    samples = model.infer(torch.LongTensor(sequence)[None, :], torch.LongTensor([len(sequence)]),
+                                          sid=torch.LongTensor([selected_speaker]), noise_scale=.667,
+                                          noise_scale_w=.8, length_scale=1.0)[0][0, 0].numpy()
+                    samples = resample_poly(samples, 16000 // divisor, rate // divisor)
+                if not len(samples) or len(samples) > 16000 * 40 or not np.isfinite(samples).all():
                     raise ValueError('invalid_audio')
-                samples = resample_poly(samples, 16000 // divisor, rate // divisor)
                 peak = max(.001, float(np.max(np.abs(samples))))
                 if peak > .9:
                     samples *= .9 / peak

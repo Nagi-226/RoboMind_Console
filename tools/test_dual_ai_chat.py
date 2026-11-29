@@ -34,7 +34,7 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def run(server_exe, console_exe, include_claude=False):
+def run(server_exe, console_exe, include_claude=False, audio_queue=False):
     calls = queue.Queue()
     queries = []
     overlaps = []
@@ -45,12 +45,15 @@ def run(server_exe, console_exe, include_claude=False):
     release_group = threading.Event()
     hold_question_audio = threading.Event()
     question_audio_received = queue.Queue()
-    group_question = "群讨论题：雨衣还是雨伞？"
+    prefix_staged = threading.Event()
+    group_question = "群讨论题：外出散步碰到小雨的时候，请先比较雨衣和折叠伞各自的优点，再说不同风力下怎么选。"
+    host_persona = "nagi" if include_claude else "whale"
+    spoken_question = group_question if include_claude else "群主提问：" + group_question
     end_role = "claude" if include_claude else "whale"
     group_answers = (
-        "风大就穿雨衣，腾得出手。",
+        "（甩甩尾巴(微笑)）风大就穿雨衣，腾得出手。",
         "小鲸鱼，风大确实用雨衣。无风短途可以带伞。",
-        "两位说得很有道理。风大用雨衣，无风短途带伞即可。" if include_claude else "前辈这个短途建议好。风大穿雨衣，无风短途就带伞。",
+        "小鲸鱼和白龙前辈说得好。风大用雨衣，无风短途带伞。" if include_claude else "前辈这个短途建议好。风大穿雨衣，无风短途就带伞。",
     )
 
     class Model(http.server.BaseHTTPRequestHandler):
@@ -130,7 +133,7 @@ def run(server_exe, console_exe, include_claude=False):
             user.send(type=9, hostId=sender, name="Other group")
             other_group = user.wait(10, status="ok")["groupId"]
             (folder / "robomind-discussion.ini").write_text(
-                f"[discussion]\ngroup_id={group}\nhost_id={sender}\ninclude_claude={str(include_claude).lower()}\n"
+                f"[discussion]\ngroup_id={group}\nhost_id={sender}\ninclude_claude={str(include_claude).lower()}\nhost_persona={host_persona}\n"
             )
             (folder / "robomind-console.ini").write_text(
                 f"[lanchat]\nenabled=true\nhost=127.0.0.1\nport={lan_port}\nreceive_messages=true\n"
@@ -141,16 +144,23 @@ def run(server_exe, console_exe, include_claude=False):
             worker = folder / "voice-worker.py"
             (folder / "voice.json").write_text("{}")
             worker.write_text(
-                "import base64, json, pathlib, sys\n"
+                "import base64, json, pathlib, sys, time\n"
                 "for line in sys.stdin:\n"
                 "    request = json.loads(line)\n"
                 "    with pathlib.Path('voices.log').open('a') as trace:\n"
                 "        trace.write(request.get('voice', 'whale') + '\\n')\n"
-                "    pcm = base64.b64encode(bytes(320)).decode()\n"
-                "    print(json.dumps(dict(id=request['id'], sample_rate=16000, pcm=pcm)), flush=True)\n"
+                "    with pathlib.Path('speech-text.jsonl').open('a') as trace:\n"
+                "        trace.write(json.dumps(request['text']) + '\\n')\n"
+                "    second_page = request['text'].endswith('怎么选。')\n"
+                "    if second_page:\n"
+                "        time.sleep(0.65)\n"
+                f"    pcm = base64.b64encode(bytes(26080 if second_page and {audio_queue!r} else 320)).decode()\n"
+                "    print(json.dumps(dict(id=request['id'], sample_rate=16000, pcm=pcm)), flush=True)\n",
+                encoding="utf-8",
             )
             voice.write_text(json.dumps({"python": sys.executable, "worker": str(worker),
-                                         "runtime": str(folder), "dragon_voice": True, "claude_voice": include_claude}))
+                                         "runtime": str(folder), "dragon_voice": True, "claude_voice": include_claude,
+                                         "otto_voice": include_claude}))
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith(("ROBOMIND_AI_", "ROBOMIND_GPT_", "ROBOMIND_CLAUDE_", "ROBOMIND_LANCHAT_"))}
             env.update(ROBOMIND_LANCHAT_USER_ID=str(ds), ROBOMIND_LANCHAT_PASSWORD="isolated-test-password",
@@ -199,16 +209,31 @@ def run(server_exe, console_exe, include_claude=False):
                     topic = parts[8]
                     if topic == "ui/message":
                         send_board("ui/message_ack", f"id={values['id']};status=rendered")
-                    if topic in ("ui/navigation", "ui/assistant_state", "ui/audio_start", "ui/audio_cancel"):
+                    if topic in ("ui/navigation", "ui/assistant_state", "ui/audio_start", "ui/audio_queue", "ui/audio_cancel"):
                         events.append((topic, values))
+                    if topic == "ui/audio_queue":
+                        identifier = (values["id"], values["seq"])
+                        assert audio_queue and identifier not in active_audio
+                        active_audio[identifier] = (int(values["bytes"]), 0, False, 0, False)
                     if topic == "ui/audio_start":
-                        hold = hold_question_audio.is_set() and values["text"].startswith("群主提问")
-                        active_audio[values["id"]] = (int(values["bytes"]), 0, hold)
-                        audio_status(values["id"], values["seq"], 0, False)
+                        identifier = (values["id"], values["seq"])
+                        hold = hold_question_audio.is_set() and values["seq"] == "0" and spoken_question.startswith(
+                            values["text"].replace("\n", ""))
+                        expected, received, _, sequence, _ = active_audio.get(identifier, (int(values["bytes"]), 0, False, 0, False))
+                        active_audio[identifier] = (expected, received, hold, sequence, True)
+                        audio_status(values["id"], values["seq"], received, received == expected and not hold)
                     if topic == "ui/audio_chunk":
-                        expected, received, hold = active_audio[values["id"]]
+                        identifier = (values["id"], values["segment"])
+                        expected, received, hold, sequence, started = active_audio[identifier]
+                        assert int(values["seq"]) == sequence
                         received += len(base64.b64decode(values["data"]))
-                        active_audio[values["id"]] = (expected, received, hold)
+                        assert received <= expected
+                        active_audio[identifier] = (expected, received, hold, sequence + 1, started)
+                        if not started:
+                            assert received <= min(expected, 24576)
+                            if received == min(expected, 24576):
+                                prefix_staged.set()
+                            return None
                         done = received == expected
                         audio_status(values["id"], values["segment"], received, done and not hold)
                         if done and hold:
@@ -307,11 +332,11 @@ def run(server_exe, console_exe, include_claude=False):
                 route, key, data = calls.get_nowait()
                 assert route == "/claude/v1/chat/completions" and key == "Bearer claude-fixture-key"
                 system, prompt = data["messages"]
-                assert all(v in system["content"] for v in ("宗教贵族小姐", "端庄", "-46 dBm"))
+                assert all(v in system["content"] for v in ("宗教贵族小姐", "端庄", "白龙前辈", "小鲸鱼", "-46 dBm"))
                 assert prompt["content"] == "Claude 独立问题"
                 assert not snapshot()["display"]["claude_supported"]
             send_board("ui/capabilities", capabilities + ";immersion=1;dragon=1;pcm=16000" +
-                       (";claude=1" if include_claude else ""))
+                       (";claude=1;nagi=1" if include_claude else "") + (";audio_queue=1" if audio_queue else ""))
             show("whale", "boot", enabled=0)
             wait(lambda: snapshot().get("display", {}).get("dragon_supported"))
             start = len(events)
@@ -387,8 +412,14 @@ def run(server_exe, console_exe, include_claude=False):
             outsider.close()
             outsider = None
             assert hold_group.wait(4)
+            question_view = None
+            if include_claude:
+                question_view = event(start_events, "ui/navigation", action="immersion_nagi")["id"]
+                assert not any(topic == "ui/audio_start" for topic, _ in events[start_events:])
+                show("nagi", question_view)
             question_id, question_segment, question_bytes = question_audio_received.get(timeout=6)
-            assert event(start_events, "ui/audio_start", id=question_id)["text"].replace("\n", "") == "群主提问：" + group_question
+            first_page = event(start_events, "ui/audio_start", id=question_id, seq="0")["text"]
+            assert spoken_question.startswith(first_page.replace("\n", ""))
             group_send(user, sender, group, "/讨论 并发触发应被忽略")
             release_group.set()
             for turn, (speaker, answer) in enumerate(zip((ds, gpt, last_speaker), group_answers), 1):
@@ -400,20 +431,40 @@ def run(server_exe, console_exe, include_claude=False):
             for role, model_name, answer, address in zip(
                 ("DS", "GPT", "Claude" if include_claude else "DS"),
                 ("ds", "gpt", "claude" if include_claude else "ds"), group_answers,
-                ("白龙前辈", "小鲸鱼", "各自的一点看法" if include_claude else "前辈")
+                ("白龙前辈", "小鲸鱼", "两种称呼都要实际用在回复里" if include_claude else "前辈")
             ):
                 route, key, body = calls.get_nowait()
                 assert route == f"/{model_name}/v1/chat/completions" and key == f"Bearer {model_name}-fixture-key"
                 system, prompt = body["messages"]
                 assert address in system["content"] and "-46 dBm" not in system["content"]
+                if role == "Claude":
+                    assert all(alias in system["content"] for alias in ("「白龙前辈」", "「小鲸鱼」"))
                 assert json.loads(prompt["content"]) == {"question": group_question, "earlier_turns": transcript}
                 transcript.append({"speaker": role, "text": answer})
             assert calls.empty()
+            # The 650 ms synthesis of page two must finish while the first page still plays.
+            wait(lambda: snapshot().get("speech", {}).get("next_page_ready", False))
+            if audio_queue:
+                assert prefix_staged.wait(3), "Must send the next page's PCM before page one is done"
+                queued = event(start_events, "ui/audio_queue", id=question_id, seq="1")
+                assert queued["bytes"] == "26080"
+            else:
+                assert not any(topic == "ui/audio_queue" for topic, _ in events[start_events:])
             assert [v["id"] for topic, v in events[start_events:] if topic == "ui/audio_start"] == [question_id]
-            assert not any(topic == "ui/navigation" for topic, _ in events[start_events:])
+            assert all(v["id"] == question_view for topic, v in events[start_events:] if topic == "ui/navigation")
             hold_question_audio.clear()
+            boundary = time.monotonic()
             send_board("ui/audio_status", f"id={question_id};segment={question_segment};received={question_bytes};"
-                       f"free=65536;done=1;played={question_bytes};rendered=1")
+                       f"free=65536;done=1;played={question_bytes};rendered=1;handoff={int(audio_queue)}")
+            second_page = event(start_events, "ui/audio_start", id=question_id, seq="1")["text"]
+            handoff_ms = (time.monotonic() - boundary) * 1000
+            assert handoff_ms < 350, f"page transition waited {handoff_ms:.0f} ms"
+            assert (first_page + second_page).replace("\n", "") == spoken_question
+            print(f"PASS: 650 ms of synthesis overlapped playback, next page sent in {handoff_ms:.0f} ms after done")
+            if include_claude:
+                whale = event(start_events, "ui/navigation", action="immersion")["id"]
+                assert event_index(events, start_events, "ui/audio_start", group_answers[0]) is None
+                show("whale", whale)
             wait(lambda: event_index(events, start_events, "ui/audio_start", group_answers[0]) is not None)
             dragon = event(start_events, "ui/navigation", action="immersion_dragon")["id"]
             show("dragon", "wrong-group-ack")
@@ -427,9 +478,18 @@ def run(server_exe, console_exe, include_claude=False):
             playback = wait(lambda: (value if (value := snapshot().get("discussion_playback", {})).get("state") == "completed" else None))
             assert playback["request_id"] == request
             assert [(r["turn"], r["persona"], r["segments"], r["rendered_segments"]) for r in playback["receipts"]] == [
-                (0, "whale", 1, 1), (1, "whale", 1, 1), (2, "dragon", 1, 1), (3, end_role, 1, 1),
+                (0, host_persona, 2, 2), (1, "whale", 1, 1), (2, "dragon", 1, 1), (3, end_role, 1, 1),
             ]
-            assert trace.read_text().splitlines() == ["dragon", "whale", "whale", "dragon", end_role]
+            if include_claude:
+                assert playback["receipts"][0]["voice"].startswith("奥托")
+            assert playback["receipts"][0]["continuous_handoffs"] == int(audio_queue)
+            if audio_queue:
+                assert playback["receipts"][0]["pcm_bytes"] == 320 + 26080
+            assert trace.read_text().splitlines() == ["dragon", host_persona, host_persona, "whale", "dragon", end_role]
+            spoken = [json.loads(line) for line in (folder / "speech-text.jsonl").read_text().splitlines()]
+            assert spoken[3] == "风大就穿雨衣，腾得出手。"
+            assert all("甩甩尾巴" not in text and "微笑" not in text for text in spoken)
+            assert playback["receipts"][1]["muted_notes"] == 1
             assert len(queries) == start_queries
             assert snapshot()["display"]["deliveries"] == start_board_messages
             assert json.loads((folder / "ds.json").read_text())["calls"] == (3 if include_claude else 4)
@@ -483,5 +543,7 @@ if __name__ == "__main__":
     parser.add_argument("--server", required=True)
     parser.add_argument("--console", default=ROOT / "build/dist/RoboMindConsole.exe")
     parser.add_argument("--claude", action="store_true")
+    parser.add_argument("--audio-queue", action="store_true")
     args = parser.parse_args()
-    run(str(pathlib.Path(args.server).resolve()), str(pathlib.Path(args.console).resolve()), include_claude=args.claude)
+    run(str(pathlib.Path(args.server).resolve()), str(pathlib.Path(args.console).resolve()),
+        include_claude=args.claude, audio_queue=args.audio_queue)

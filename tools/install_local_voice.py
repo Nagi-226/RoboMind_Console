@@ -106,7 +106,8 @@ def main():
         raise RuntimeError('Model initialization failed; Console configuration unchanged')
     settings = json.dumps({'python': str(python), 'worker': str(worker), 'runtime': str(root),
                            'dragon_voice': result.get('dragon_voice') is True,
-                           'claude_voice': result.get('claude_voice') is True}, indent=2)
+                           'claude_voice': result.get('claude_voice') is True,
+                           'otto_voice': result.get('otto_voice') is True}, indent=2)
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=console, suffix='.tmp', delete=False) as stream:
         stream.write(settings)
         pointer = pathlib.Path(stream.name)

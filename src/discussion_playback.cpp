@@ -69,6 +69,15 @@ void DiscussionPlayback::pump()
     }
 
     const auto& persona = line_.persona;
+    if (persona == "nagi" && (!board.value("nagi_supported").toBool() ||
+                              !speech_->status().value("otto_voice_available").toBool())) {
+        receipts_.append(QJsonObject{{"turn", line_.turn}, {"persona", persona},
+            {"skipped", board.value("nagi_supported").toBool() ? "otto_voice_unavailable" : "nagi_view_unavailable"}});
+        mediaId_.clear();
+        line_ = {};
+        result_ = "waiting";
+        return;
+    }
     if (persona == "claude" && !board.value("claude_supported").toBool()) {
         cancel("board_media_unsupported");
         return;
@@ -84,7 +93,7 @@ void DiscussionPlayback::pump()
                 lastNav_ = 0;
             }
             if (now >= navDeadline_) { cancel("board_view_timeout"); return; }
-            if (now - lastNav_ >= 500 && display_->navigate(control_, persona == "claude" ? "immersion_claude" : persona == "dragon" ? "immersion_dragon" : "immersion"))
+            if (now - lastNav_ >= 500 && display_->navigate(control_, persona == "nagi" ? "immersion_nagi" : persona == "claude" ? "immersion_claude" : persona == "dragon" ? "immersion_dragon" : "immersion"))
                 lastNav_ = now;
             result_ = "switching";
             return;
@@ -109,6 +118,8 @@ void DiscussionPlayback::pump()
     receipts_.append(QJsonObject{{"turn", line_.turn}, {"persona", persona}, {"voice", speech.value("voice")},
                                  {"segments", speech.value("completed_segments")},
                                  {"rendered_segments", speech.value("rendered_segments")},
+                                 {"continuous_handoffs", speech.value("continuous_handoffs")},
+                                 {"muted_notes", speech.value("muted_notes")},
                                  {"pcm_bytes", speech.value("pcm_bytes")}});
     mediaId_.clear();
     line_.text.clear();
